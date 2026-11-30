@@ -1,10 +1,10 @@
 # Reusable build of moss-infer-hip, the standalone ROCm program (hip/), called by ci.yml and release.yml. Linux x86-64
 # only, in AMD's ROCm 7.2.4 development container pinned by digest (ROCm's clang, the HIP runtime and headers), with
-# rocWMMA's headers and LLVM's dev tools from the container's ROCm 7.2.4 apt repository: one binary for gfx1100 (RDNA3),
-# warnings as errors, the device check of every kernel source on that architecture (part of the build), the checks and
-# tools compiled, then the CPack archive and its program's RUNPATH, --version and --list-devices. RDNA2 (gfx1035) is
-# built separately and RDNA4 needs the gfx12 WMMA leaf port, so neither is in this job. Hosted runners have no AMD GPU,
-# so nothing runs a kernel here. No CUDA is involved.
+# rocWMMA's headers and LLVM's dev tools from the container's ROCm 7.2.4 apt repository, warnings as errors, the device
+# check of every kernel source (part of the build), the checks and tools compiled, then the CPack archive and its
+# program's RUNPATH, --version and --list-devices. HIP_TARGET still names gfx1100, gfx1200 and gfx1201, but
+# MOSSINFER_HIP_SKIP_RDNA4 defaults to ON (no RDNA4 hardware to validate here), so this job builds and checks gfx1100
+# only; RDNA2 (gfx1035) is built separately. Hosted runners have no AMD GPU, so nothing runs a kernel here. No CUDA.
 name: build-hip
 
 on:
@@ -53,7 +53,7 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -S hip -B build-hip -G Ninja -DCMAKE_BUILD_TYPE=Release -DHIP_TARGET=gfx1100 \
+          cmake -S hip -B build-hip -G Ninja -DCMAKE_BUILD_TYPE=Release "-DHIP_TARGET=gfx1100;gfx1200;gfx1201" \
             -DROCM_PATH="$ROCM_PATH" -DMOSSINFER_STATIC_LIBSTDCXX=ON
 
       # The build runs check_device.sh on every kernel source for every architecture (mossinfer_hip_device_check).

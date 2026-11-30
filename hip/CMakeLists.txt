@@ -1,21 +1,24 @@
 # The HIP backend: MOSS-Image's kernels for AMD GPUs through ROCm, and the same sources through HIP's NVIDIA headers for
 # checking on a CUDA device. Its own project; the engine's build does not include it. Configure once per target (README.md):
-#   -DHIP_TARGET="gfx1100;gfx1103"          one or more RDNA3 architectures in one binary (rocWMMA / native WMMA leaves);
+#   -DHIP_TARGET="gfx1100;gfx1103;gfx1200;gfx1201"  one or more AMD architectures in one binary (RDNA3/RDNA4 use the
+#                                           rocWMMA / native WMMA leaves);
 #   -DHIP_TARGET="gfx1103;gfx1035"          a separate fat binary may add gfx1035 (RDNA2, no matrix cores and no bf16
 #                                           instructions), whose V_DOT4_I32_I8 / V_DOT2_F32_F16 dot-product leaves need
-#                                           -mno-wavefrontsize64; do not combine gfx103x with RDNA3 in one build
+#                                           -mno-wavefrontsize64; do not combine gfx103x with RDNA3/RDNA4 in one build
 #   -DHIP_TARGET=nvidia                     scalar leaf, nvcc with HIP's NVIDIA headers
-# gfx1200/gfx1201 (RDNA4) are not supported yet: the raw WMMA leaves use the RDNA3 256-bit builtins and fragment layout,
-# while gfx12 needs the 128-bit _gfx12 builtins. They are rejected here instead of failing in the backend.
+# gfx1200/gfx1201 (RDNA4) are known targets but skipped by default: there is no RDNA4 hardware here to validate the raw
+# WMMA leaves (gfx12 needs the 128-bit _gfx12 builtins and a different fragment layout). Set MOSSINFER_HIP_SKIP_RDNA4=OFF
+# to build them; RDNA4 users can use moss-infer-vulkan until the gfx12 port is validated.
 # On Linux the ROCm SDK comes from $ROCM_PATH (-DROCM_PATH=...); on Windows a TheRock SDK, e.g.
 #   -DROCM_PATH=<SDK devel root>   (its lib/llvm/bin/clang-cl builds host and device code, its
 #   lib/amdhip64.lib links, and its bin/amdhip64*.dll files are copied next to moss-infer-hip).
 cmake_minimum_required(VERSION 3.28)
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/version.cmake)  # MOSSINFER_VERSION, from the C header
 
-set(HIP_TARGET "" CACHE STRING "Device targets: a list of gfx1100, gfx1103, gfx1035, or nvidia")
+set(HIP_TARGET "" CACHE STRING "Device targets: a list of gfx1100, gfx1103, gfx1200, gfx1201, gfx1035, or nvidia")
 set(ROCM_PATH "$ENV{ROCM_PATH}" CACHE PATH "ROCm root, the directory holding include/hip and lib/llvm")
 option(MI_HIP_WERROR "Treat warnings as errors" ON)
+option(MOSSINFER_HIP_SKIP_RDNA4 "Skip gfx1200/gfx1201 until there is hardware to validate them" ON)
 
 # MI_HIP_AMD: the build is for AMD architectures (HIP_TARGET, a list of them), else for an NVIDIA device.
 set(MI_HIP_AMD OFF)
@@ -24,15 +27,22 @@ elseif(HIP_TARGET)
   set(MI_HIP_AMD ON)
   list(REMOVE_DUPLICATES HIP_TARGET)
   foreach(_arch IN LISTS HIP_TARGET)
-    if(NOT _arch MATCHES "^(gfx1100|gfx1103|gfx1035)$")
+    if(NOT _arch MATCHES "^(gfx1100|gfx1103|gfx1200|gfx1201|gfx1035)$")
       set(MI_HIP_AMD OFF)
     endif()
   endforeach()
 endif()
 if(NOT MI_HIP_AMD AND NOT HIP_TARGET STREQUAL "nvidia")
-  message(FATAL_ERROR
-    "Set HIP_TARGET to a list of gfx1100, gfx1103, gfx1035, or to nvidia (got '${HIP_TARGET}'). "
-    "gfx1200/gfx1201 (RDNA4) need the gfx12 WMMA leaf port and are not built yet")
+  message(FATAL_ERROR "Set HIP_TARGET to a list of gfx1100, gfx1103, gfx1200, gfx1201, gfx1035, or to nvidia (got '${HIP_TARGET}')")
+endif()
+# RDNA4 is temporarily skipped in the HIP build: no gfx12 hardware is available here to validate the gfx12 WMMA leaves.
+# The targets stay known to CMake and the static check so they can be enabled once validated.
+if(MOSSINFER_HIP_SKIP_RDNA4 AND MI_HIP_AMD)
+  list(FILTER HIP_TARGET EXCLUDE REGEX "^gfx120[01]$")
+  if(NOT HIP_TARGET)
+    message(FATAL_ERROR "HIP_TARGET has no targets left after skipping RDNA4")
+  endif()
+  message(STATUS "Skipping RDNA4 targets in the HIP build; use moss-infer-vulkan on those GPUs for now")
 endif()
 if(NOT EXISTS "${ROCM_PATH}/include/hip/hip_runtime.h")
   message(FATAL_ERROR "ROCM_PATH (cache variable or environment) must hold include/hip/hip_runtime.h (got '${ROCM_PATH}')")
@@ -283,7 +293,7 @@ if(MI_HIP_AMD)
     set(_mi_os linux)
   endif()
   set(CPACK_PACKAGE_FILE_NAME "mossinfer-${MOSSINFER_VERSION}-${_mi_os}-hip-${_mi_arch}")
-  if(NOT _mi_hip_archs STREQUAL "gfx1100")
+  if(NOT _mi_hip_archs STREQUAL "gfx1100;gfx1200;gfx1201")
     list(JOIN _mi_hip_archs "-" _mi_hip_suffix)
     string(APPEND CPACK_PACKAGE_FILE_NAME "-${_mi_hip_suffix}")
   endif()
