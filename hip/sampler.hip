@@ -181,6 +181,7 @@ __global__ void coef_kernel(int kind, const float* sig, int steps, float eta, fl
 template <class F>
 void launch(F kernel, std::int64_t n, hipStream_t stream) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error from an earlier call before this launch
   kernel<<<blocks(n), kThreads, 0, stream>>>(n);
 }
 
@@ -308,6 +309,7 @@ __global__ void res_kernel(Args<10> a, std::int64_t n) {
 template <int kOp, void (*Kernel)(Args<kOp>, std::int64_t)>
 void run(std::int64_t n, hipStream_t stream, Args<kOp> a) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   Kernel<<<blocks(n), kThreads, 0, stream>>>(a, n);
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess) throw std::runtime_error(std::string("sampler: ") + hipGetErrorString(e));
@@ -393,6 +395,7 @@ std::vector<float> coefficients(Kind kind, const std::vector<float>& sigmas, flo
   if (upload != hipSuccess) fail("hipMemcpyAsync(d_sig H2D)", upload);
   const int kind_id = static_cast<int>(kind);
   const float eta_plus_one = static_cast<float>(static_cast<double>(eta) + 1.0);
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   coef_kernel<<<dim3(1), dim3(1), 0, stream>>>(kind_id, d_sig, steps, eta, eta_plus_one, d_coef);
   const hipError_t launch = hipGetLastError();
   if (launch != hipSuccess) fail("coef_kernel launch", launch);
@@ -412,6 +415,7 @@ std::vector<float> coefficients(Kind kind, const std::vector<float>& sigmas, flo
 
 void bf16_to_float(const std::uint16_t* in, float* out, std::int64_t n, int c, int hw, hipStream_t stream) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   bf16_to_float_kernel<<<blocks(n), kThreads, 0, stream>>>(in, out, n, c, hw);
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess) throw std::runtime_error(std::string("sampler: ") + hipGetErrorString(e));
@@ -419,6 +423,7 @@ void bf16_to_float(const std::uint16_t* in, float* out, std::int64_t n, int c, i
 
 void copy_float(const float* in, float* out, std::int64_t n, hipStream_t stream) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   copy_float_kernel<<<blocks(n), kThreads, 0, stream>>>(in, out, n);
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess) throw std::runtime_error(std::string("sampler: ") + hipGetErrorString(e));
@@ -427,6 +432,7 @@ void copy_float(const float* in, float* out, std::int64_t n, hipStream_t stream)
 void bf16_velocity(const std::uint16_t* cond, const std::uint16_t* uncond, float cfg, float* out, std::int64_t n,
                    int c, int hw, hipStream_t stream) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   bf16_velocity_kernel<<<blocks(n), kThreads, 0, stream>>>(cond, uncond, cfg, out, n, c, hw);
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess) throw std::runtime_error(std::string("sampler: ") + hipGetErrorString(e));
@@ -505,6 +511,7 @@ void er_sde(float* x, const float* den, const float* old, float* dd, const float
             float c1, float c2, float s2, float div2, float s3, float div3, float alpha, float s_noise,
             float c_noise, std::int64_t n, hipStream_t stream) {
   if (n <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   er_sde_kernel<<<blocks(n), kThreads, 0, stream>>>(
       ErArgs{x, const_cast<float*>(den), const_cast<float*>(old), dd, const_cast<float*>(old_dd),
              const_cast<float*>(noise), stage, c1, c2, s2, div2, s3, div3, alpha, s_noise, c_noise},

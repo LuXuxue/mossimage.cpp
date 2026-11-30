@@ -957,8 +957,8 @@ std::string report_json(const EngineConfig& e, const GenConfig& g, bool hires_ra
          ", \"config\": {\"dit_precision\": " + precision_or_null("int8_convrot", "bf16") +
          ", \"attention\": " + str(attention) + ", \"te_precision\": \"int8_convrot\"}, \"gpu_arch\": " +
          str(device.info().arch) + ", \"dit\": {\"path\": " + str(dit_path) + ", \"bytes\": " +
-         std::to_string(path_bytes(g.dit_file)) + "}, \"te\": {\"path\": " + str(te_path) + ", \"bytes\": " +
-         std::to_string(path_bytes(g.te_file)) + "}},\n";
+         std::to_string(path_bytes(fs::path(dit_path))) + "}, \"te\": {\"path\": " + str(te_path) + ", \"bytes\": " +
+         std::to_string(path_bytes(fs::path(te_path))) + "}},\n";
   doc += " \"models\": {\"dit\": {\"source\": " + str(dit_path) + ", \"linears\": " +
          precision_or_null("int8_convrot256", "bf16") + ", \"tier\": " + str(g.tier) +
          "}, \"text_encoder\": {\"source\": " + str(te_path) + ", \"precision\": \"int8_convrot\"}"

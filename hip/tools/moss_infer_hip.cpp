@@ -1000,8 +1000,10 @@ int run(Args a, std::string* report_doc = nullptr) {
            ", \"config\": {\"dit_precision\": " +
            precision_or_null("int8_convrot", "bf16") + ", \"attention\": " + str(attention) +
            ", \"te_precision\": \"int8_convrot\"}, \"gpu_arch\": " + str(device.info().arch) +
-           ", \"dit\": {\"path\": " + str(dit_path) + ", \"bytes\": " + std::to_string(bytes(a.dit)) +
-           "}, \"te\": {\"path\": " + str(te_path) + ", \"bytes\": " + std::to_string(bytes(a.te)) + "}},\n";
+           // The path fields name the resolved file (bundle component or --dit/--te override), so the byte counts must
+           // measure those files too. a.dit/a.te are empty for a bundle and would report 0 bytes.
+           ", \"dit\": {\"path\": " + str(dit_path) + ", \"bytes\": " + std::to_string(bytes(fs::path(dit_path))) +
+           "}, \"te\": {\"path\": " + str(te_path) + ", \"bytes\": " + std::to_string(bytes(fs::path(te_path))) + "}},\n";
     doc += " \"models\": {\"dit\": {\"source\": " + str(dit_path) + ", \"linears\": " +
            precision_or_null("int8_convrot256", "bf16") + ", \"tier\": " + str(a.tier) +
            "}, \"text_encoder\": {\"source\": " + str(te_path) + ", \"precision\": \"int8_convrot\"}"

@@ -38,14 +38,16 @@ distill bundle's step embedder through `load`.
 |---|---|---|
 | `gfx1100` (RDNA3) | Radeon RX 7900 XTX, 7900 XT, 7900 GRE; Radeon PRO W7900, W7800 | no: built only |
 | `gfx1103` (RDNA3) | RDNA3 integrated GPUs (e.g. Radeon 780M) | no: built only |
-| `gfx1200` (RDNA4) | Radeon RX 9060 XT, 9060 | yes: RX 9060 XT |
-| `gfx1201` (RDNA4) | Radeon RX 9070 XT, 9070, 9070 GRE; Radeon AI PRO R9700 | no: built only |
+| `gfx1200`, `gfx1201` (RDNA4) | Radeon RX 9000 series | no: not built yet (needs the gfx12 WMMA leaf port) |
 | `gfx1035` (RDNA2) | RDNA2 integrated GPUs (e.g. Radeon 680M); no matrix cores and no bf16 instructions | no: built only |
 
-Built for gfx1100, gfx1103, gfx1200, gfx1201 and gfx1035; validated on gfx1200 (RX 9060 XT). The matrix-core architectures
-use the 16x16x16 bf16 matrix instructions; gfx1035 uses the `v_dot2_f32_f16` / `v_dot4_i32_i8` dot-product leaves instead,
-with bf16 operands converted to fp16 and a separate attention kernel. `gfx103x` cannot be combined with `gfx12` in one
-build (`hip/build-win.bat` defaults to `gfx1103;gfx1035`); build it as a separate binary. The package's binary holds code
+Built for gfx1100, gfx1103 and gfx1035; no GPU has validated the standalone program yet. RDNA4 is deliberately out of this
+build: the raw WMMA leaves use RDNA3's 256-bit builtins and fragment layout, while gfx12 needs the 128-bit `_gfx12`
+builtins. The earlier `tools/hip_block` prototype ran on an RX 9060 XT through rocWMMA, but those leaves are not the ones
+shipped here, so its result does not validate this backend. The matrix-core architectures use the 16x16x16 bf16 matrix
+instructions; gfx1035 uses the `v_dot2_f32_f16` / `v_dot4_i32_i8` dot-product leaves instead, with bf16 operands converted
+to fp16 and a separate attention kernel. `gfx103x` cannot be combined with RDNA3 in one build
+(`hip/build-win.bat` defaults to `gfx1103;gfx1035`); build it as a separate binary. The package's binary holds code
 for the architectures it targets; other AMD GPUs, the other RDNA3 chips (`gfx1101`, `gfx1102`: RX 7800 XT, 7700 XT, 7600)
 included, are listed with the reason and never used. The DiT's weights are 9.5 GiB in bf16; a GPU with less memory streams
 part of them (see [Memory](#memory)).
@@ -124,8 +126,8 @@ from the safetensors file into an 8 x 16 MiB pinned ring on demand instead of be
 reused 108 MiB staging block rather than ~4.6 GiB, and a much faster load); bf16 blocks still keep a full pinned copy
 each (~0.21 GiB per block). The DiT's embedders, modulations and text refiner and the two slots stay on the
 device whatever the budget, about 1.03 GiB. For file-backed INT8 ConvRot blocks a streamed run gives the resident run's
-result bit for bit, since the same bytes are staged into the device slot (measured on an RX 9060 XT with several
-resident-block counts). A bf16 DiT's resident blocks are packed into a pinned staging buffer
+result bit for bit, since the same bytes are staged into the device slot (the prototype measured this on an RX 9060 XT
+with several resident-block counts). A bf16 DiT's resident blocks are packed into a pinned staging buffer
 and uploaded once at load; the streaming comparison above was measured on INT8 ConvRot models. With `--vram-budget`
 the VAE's decode must also fit in the budget.
 
@@ -137,7 +139,9 @@ CFG, SLG or FBCache is switched on after the weights became resident.
 
 ## Speed and quality
 
-On a Radeon RX 9060 XT (16 GiB), Base, 1024x1024, 50 steps, cfg 3:
+The figures below come from the earlier `tools/hip_block` prototype on a Radeon RX 9060 XT (gfx1200); this package does
+not build gfx12 yet, so they are context for the design, not measurements of the shipped program. On a Radeon RX 9060 XT
+(16 GiB), Base, 1024x1024, 50 steps, cfg 3:
 
 | Stage | Time |
 |---|---|
@@ -159,11 +163,12 @@ at cosine 0.99992 to the engine's own, ends at cosine 0.97 of the engine's own r
 ## Building
 
 `hip/` is its own CMake project (CMake 3.28 or newer) and needs ROCm 7 with its clang and the rocWMMA headers, and no
-CUDA. `HIP_TARGET` lists the architectures built into the binary (gfx1100, gfx1103, gfx1200, gfx1201, gfx1035, or nvidia);
-the release package holds the architectures it targets, with `gfx103x` built separately from `gfx12`.
+CUDA. `HIP_TARGET` lists the architectures built into the binary (gfx1100, gfx1103, gfx1035, or nvidia); the release
+package holds the architectures it targets, with `gfx103x` built separately from RDNA3. gfx1200/gfx1201 are rejected
+until the raw WMMA leaves are ported to gfx12.
 
 ```sh
-cmake -S hip -B build-hip -G Ninja "-DHIP_TARGET=gfx1100;gfx1103;gfx1200;gfx1201" -DROCM_PATH=/opt/rocm   # gfx1035 in a separate build
+cmake -S hip -B build-hip -G Ninja "-DHIP_TARGET=gfx1100;gfx1103" -DROCM_PATH=/opt/rocm   # gfx1035 in a separate build
 cmake --build build-hip
 cpack --config build-hip/CPackConfig.cmake -B build-hip
 ```
@@ -171,9 +176,11 @@ cpack --config build-hip/CPackConfig.cmake -B build-hip
 Warnings are errors. The build compiles each kernel source's device code again per architecture. The static check
 (`hip/check_device.sh`, Unix hosts only) runs only for the matrix-core architectures — `gfx103x` is excluded — and only
 on `block_kernels.hip`, `dit_kernels.hip`, `te_kernels.hip` and `vae_kernels.hip`: it reads each source's assembly and
-code object for each kernel's bf16 matrix-instruction count, wave and workgroup size 32, no scratch, spills or dynamic
-stack, and no undefined symbols. gfx103x's dot-product and quantizer kernels have no WMMA counts to check and are
-verified by their dedicated tools instead. `-DMOSSINFER_STATIC_LIBSTDCXX=ON` links libstdc++ statically, as the release
+code object for each kernel's bf16 matrix-instruction count, wave size 32, a 32-thread workgroup for the one-wave
+fragment kernels, no scratch, spills or dynamic stack, and no undefined symbols. The CFG/Euler and FBCache helpers are
+elementwise/reduction kernels run with 256 threads (the final reduction with 1), so only their zero WMMA count and
+resources are checked. gfx103x's dot-product and quantizer kernels have no WMMA counts to check and are verified by their
+dedicated tools instead. `-DMOSSINFER_STATIC_LIBSTDCXX=ON` links libstdc++ statically, as the release
 package does.
 
 With the tools on (the default, `MOSSINFER_HIP_TOOLS`) it also builds the backend's checks: the runtime's

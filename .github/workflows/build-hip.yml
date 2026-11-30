@@ -1,9 +1,10 @@
 # Reusable build of moss-infer-hip, the standalone ROCm program (hip/), called by ci.yml and release.yml. Linux x86-64
 # only, in AMD's ROCm 7.2.4 development container pinned by digest (ROCm's clang, the HIP runtime and headers), with
-# rocWMMA's headers and LLVM's dev tools from the container's ROCm 7.2.4 apt repository: one binary for gfx1100, gfx1200
-# and gfx1201, warnings as errors, the device check of every kernel source on every architecture (part of the build),
-# the checks and tools compiled, then the CPack archive and its program's RUNPATH, --version and --list-devices. Hosted
-# runners have no AMD GPU, so nothing runs a kernel here. No CUDA is involved.
+# rocWMMA's headers and LLVM's dev tools from the container's ROCm 7.2.4 apt repository: one binary for gfx1100 (RDNA3),
+# warnings as errors, the device check of every kernel source on that architecture (part of the build), the checks and
+# tools compiled, then the CPack archive and its program's RUNPATH, --version and --list-devices. RDNA2 (gfx1035) is
+# built separately and RDNA4 needs the gfx12 WMMA leaf port, so neither is in this job. Hosted runners have no AMD GPU,
+# so nothing runs a kernel here. No CUDA is involved.
 name: build-hip
 
 on:
@@ -52,7 +53,7 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -S hip -B build-hip -G Ninja -DCMAKE_BUILD_TYPE=Release "-DHIP_TARGET=gfx1100;gfx1200;gfx1201" \
+          cmake -S hip -B build-hip -G Ninja -DCMAKE_BUILD_TYPE=Release -DHIP_TARGET=gfx1100 \
             -DROCM_PATH="$ROCM_PATH" -DMOSSINFER_STATIC_LIBSTDCXX=ON
 
       # The build runs check_device.sh on every kernel source for every architecture (mossinfer_hip_device_check).
@@ -62,7 +63,7 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
           checks=$(grep -c "kernels checked" build-hip/build.log)
           echo "device checks: $checks"
-          test "$checks" -eq 12
+          test "$checks" -eq 4
 
       - name: Package
         run: |
@@ -84,7 +85,7 @@ jobs:
           ls pkg/mossinfer-*-linux-hip-x86_64/share/doc/mossinfer/hip.md
           version=$("$exe" --version)
           echo "$version"
-          [[ "$version" == *"(kernels: gfx1100,gfx1200,gfx1201)" ]]
+          [[ "$version" == *"(kernels: gfx1100)" ]]
           devices=$("$exe" --list-devices)
           echo "$devices"
           [ "$devices" = "no HIP devices" ]

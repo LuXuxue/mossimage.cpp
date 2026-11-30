@@ -1,18 +1,19 @@
 # The HIP backend: MOSS-Image's kernels for AMD GPUs through ROCm, and the same sources through HIP's NVIDIA headers for
 # checking on a CUDA device. Its own project; the engine's build does not include it. Configure once per target (README.md):
-#   -DHIP_TARGET="gfx1100;gfx1103;gfx1200;gfx1201"  one or more AMD architectures in one binary:
-#                                           RDNA3/RDNA4 use the rocWMMA / native WMMA leaves;
+#   -DHIP_TARGET="gfx1100;gfx1103"          one or more RDNA3 architectures in one binary (rocWMMA / native WMMA leaves);
 #   -DHIP_TARGET="gfx1103;gfx1035"          a separate fat binary may add gfx1035 (RDNA2, no matrix cores and no bf16
 #                                           instructions), whose V_DOT4_I32_I8 / V_DOT2_F32_F16 dot-product leaves need
-#                                           -mno-wavefrontsize64; do not combine gfx103x with gfx12 in one build
+#                                           -mno-wavefrontsize64; do not combine gfx103x with RDNA3 in one build
 #   -DHIP_TARGET=nvidia                     scalar leaf, nvcc with HIP's NVIDIA headers
+# gfx1200/gfx1201 (RDNA4) are not supported yet: the raw WMMA leaves use the RDNA3 256-bit builtins and fragment layout,
+# while gfx12 needs the 128-bit _gfx12 builtins. They are rejected here instead of failing in the backend.
 # On Linux the ROCm SDK comes from $ROCM_PATH (-DROCM_PATH=...); on Windows a TheRock SDK, e.g.
 #   -DROCM_PATH=<SDK devel root>   (its lib/llvm/bin/clang-cl builds host and device code, its
 #   lib/amdhip64.lib links, and its bin/amdhip64*.dll files are copied next to moss-infer-hip).
 cmake_minimum_required(VERSION 3.28)
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/version.cmake)  # MOSSINFER_VERSION, from the C header
 
-set(HIP_TARGET "" CACHE STRING "Device targets: a list of gfx1100, gfx1103, gfx1200, gfx1201, gfx1035, or nvidia")
+set(HIP_TARGET "" CACHE STRING "Device targets: a list of gfx1100, gfx1103, gfx1035, or nvidia")
 set(ROCM_PATH "$ENV{ROCM_PATH}" CACHE PATH "ROCm root, the directory holding include/hip and lib/llvm")
 option(MI_HIP_WERROR "Treat warnings as errors" ON)
 
@@ -23,13 +24,15 @@ elseif(HIP_TARGET)
   set(MI_HIP_AMD ON)
   list(REMOVE_DUPLICATES HIP_TARGET)
   foreach(_arch IN LISTS HIP_TARGET)
-    if(NOT _arch MATCHES "^(gfx1100|gfx1103|gfx1200|gfx1201|gfx1035)$")
+    if(NOT _arch MATCHES "^(gfx1100|gfx1103|gfx1035)$")
       set(MI_HIP_AMD OFF)
     endif()
   endforeach()
 endif()
 if(NOT MI_HIP_AMD AND NOT HIP_TARGET STREQUAL "nvidia")
-  message(FATAL_ERROR "Set HIP_TARGET to a list of gfx1100, gfx1103, gfx1200, gfx1201, gfx1035, or to nvidia (got '${HIP_TARGET}')")
+  message(FATAL_ERROR
+    "Set HIP_TARGET to a list of gfx1100, gfx1103, gfx1035, or to nvidia (got '${HIP_TARGET}'). "
+    "gfx1200/gfx1201 (RDNA4) need the gfx12 WMMA leaf port and are not built yet")
 endif()
 if(NOT EXISTS "${ROCM_PATH}/include/hip/hip_runtime.h")
   message(FATAL_ERROR "ROCM_PATH (cache variable or environment) must hold include/hip/hip_runtime.h (got '${ROCM_PATH}')")
@@ -67,6 +70,19 @@ endif()
 # Host code that replays or extends the kernels' rounding (the CFG and Euler step, the time embedding) rounds every fp32
 # operation, as the kernels do.
 list(APPEND MI_HIP_WARN -ffp-contract=off)
+# The AMD build uses clang(-cl), which accepts the spellings above; the NVIDIA build on Windows uses cl, which does not
+# (it only warns D9002 and would silently drop -ffp-contract=off). clang-cl sets MSVC too, so exclude it here.
+if(MSVC AND NOT (CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+  set(MI_HIP_WARN /W4 /permissive- /utf-8 /fp:precise)
+  if(MI_HIP_WERROR)
+    list(APPEND MI_HIP_WARN /WX)
+  endif()
+  set(MI_HIP_FP_OPTIONS /fp:precise)
+  set(MI_HIP_CUDA_HOST_WARN -Xcompiler=/W4)
+else()
+  set(MI_HIP_FP_OPTIONS -ffp-contract=off -fno-fast-math)
+  set(MI_HIP_CUDA_HOST_WARN -Xcompiler=-Wall)
+endif()
 
 # Kernel sources. block_kernels.hip is the DiT block (tools/hip_dit_kernel_check checks it against the engine); dit_kernels.hip the
 # DiT's other ops; te_kernels.hip the text encoder's; vae_kernels.hip the VAE decoder's.
@@ -80,20 +96,32 @@ set(MI_HIP_HOST runtime.cpp safetensors.cpp dit.cpp text_encoder.cpp vae.cpp gen
 
 if(HIP_TARGET STREQUAL "nvidia")
   set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architectures of the NVIDIA build")
-  enable_language(CUDA)
+  # Check the toolkit before enabling the language so a missing CUDA install fails with this message, not a compiler-id
+  # failure inside enable_language(CUDA).
   find_package(CUDAToolkit REQUIRED)
+  enable_language(CUDA)
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  # LANGUAGE CUDA selects nvcc, but it does not tell nvcc what to do with a .hip file: without -x cu nvcc reports
+  # "Don't know what to do with <file>.hip". Keep the sources as .hip (they are shared with the AMD build) and pass the
+  # language explicitly.
   set_source_files_properties(${MI_HIP_KERNELS} PROPERTIES LANGUAGE CUDA)
+  set_property(SOURCE ${MI_HIP_KERNELS} APPEND PROPERTY COMPILE_OPTIONS -x cu)
+  # MI_HIP_CUDA_ARCH is compiled into the runtime.cpp device gate, so it must be a number; "native" and similar values
+  # cannot be used as a token there.
   list(GET CMAKE_CUDA_ARCHITECTURES 0 _mi_cuda_arch)
-  string(REGEX REPLACE "[^0-9].*" "" _mi_cuda_arch "${_mi_cuda_arch}")
+  if(_mi_cuda_arch MATCHES "^[0-9]+")
+    string(REGEX REPLACE "[^0-9].*" "" _mi_cuda_arch "${_mi_cuda_arch}")
+  else()
+    message(FATAL_ERROR "HIP_TARGET=nvidia needs a numeric CMAKE_CUDA_ARCHITECTURES (e.g. 89); got '${_mi_cuda_arch}'")
+  endif()
 
   add_library(mossinfer_hip STATIC ${MI_HIP_KERNELS} ${MI_HIP_HOST})
   target_compile_definitions(mossinfer_hip PUBLIC __HIP_PLATFORM_NVIDIA__=1 PRIVATE MI_HIP_TARGET="nvidia"
                                                   MI_HIP_CUDA_ARCH=${_mi_cuda_arch})
   target_include_directories(mossinfer_hip PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(mossinfer_hip SYSTEM PUBLIC ${ROCM_PATH}/include ${CUDAToolkit_INCLUDE_DIRS})
-  target_compile_options(mossinfer_hip PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall>
+  target_compile_options(mossinfer_hip PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:${MI_HIP_CUDA_HOST_WARN}>
                                                $<$<COMPILE_LANGUAGE:CXX>:${MI_HIP_WARN}>)
   target_link_libraries(mossinfer_hip PUBLIC CUDA::cudart)
 else()
@@ -109,7 +137,7 @@ else()
     list(APPEND MI_HIP_FLAGS --offload-arch=${_arch})
     # RDNA2's HIP default is a 64-lane wave; every kernel here assumes one 32-lane wave per workgroup fragment. The
     # gfx11 targets are wave32 already, so the flag only changes the gfx103x code objects. It is a global driver flag:
-    # do not combine gfx103x with gfx12 in one build, whose 256-byte WMMA needs wavefrontsize32.
+    # do not combine gfx103x with gfx11 in one build, whose 256-byte WMMA needs wavefrontsize32.
     if(_arch MATCHES "^gfx103")
       list(APPEND MI_HIP_FLAGS -mno-wavefrontsize64)
     endif()
@@ -148,8 +176,11 @@ else()
   # bash script, so the check runs on Unix hosts only; the Windows build compiles the same device code through
   # the library's own compile.
   if(NOT WIN32)
+  # Keep these definitions and includes identical to the library's compile above: the checked assembly must be the
+  # code that ships, not a variant compiled with a different set of leaves.
   set(MI_HIP_DEVICE_ARGS -x hip -std=c++17 -O3 ${MI_HIP_PATHS} --cuda-device-only -D__HIP_PLATFORM_AMD__=1
-      -DHIP_BLOCK_LEAF_ROCWMMA -I${CMAKE_CURRENT_SOURCE_DIR} -isystem ${ROCM_PATH}/include ${MI_HIP_WARN})
+      -DHIP_BLOCK_LEAF_ROCWMMA -DROCWMMA_I8_LEAF -I${CMAKE_CURRENT_SOURCE_DIR}/compat -I${CMAKE_CURRENT_SOURCE_DIR}
+      -isystem ${ROCM_PATH}/include ${MI_HIP_WARN})
   set(_deps "")
   foreach(_h IN LISTS MI_HIP_KERNEL_HEADERS)
     list(APPEND _deps ${CMAKE_CURRENT_SOURCE_DIR}/${_h})
@@ -200,7 +231,7 @@ add_library(mossinfer_hip_host STATIC
   ${_engine_src}/util/json.cpp ${_engine_src}/util/regular_file.cpp ${_engine_src}/util/replaceable_file.cpp)
 target_include_directories(mossinfer_hip_host PUBLIC ${_engine_src} ${CMAKE_CURRENT_SOURCE_DIR}/../include
                            ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/stb)
-target_compile_options(mossinfer_hip_host PRIVATE -ffp-contract=off -fno-fast-math)
+target_compile_options(mossinfer_hip_host PRIVATE ${MI_HIP_FP_OPTIONS})
 add_executable(moss-infer-hip tools/moss_infer_hip.cpp)
 target_compile_options(moss-infer-hip PRIVATE ${MI_HIP_WARN})
 target_link_libraries(moss-infer-hip PRIVATE mossinfer_hip mossinfer_hip_host)
@@ -252,7 +283,7 @@ if(MI_HIP_AMD)
     set(_mi_os linux)
   endif()
   set(CPACK_PACKAGE_FILE_NAME "mossinfer-${MOSSINFER_VERSION}-${_mi_os}-hip-${_mi_arch}")
-  if(NOT _mi_hip_archs STREQUAL "gfx1100;gfx1200;gfx1201")
+  if(NOT _mi_hip_archs STREQUAL "gfx1100")
     list(JOIN _mi_hip_archs "-" _mi_hip_suffix)
     string(APPEND CPACK_PACKAGE_FILE_NAME "-${_mi_hip_suffix}")
   endif()

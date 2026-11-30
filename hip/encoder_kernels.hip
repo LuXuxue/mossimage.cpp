@@ -74,12 +74,14 @@ __global__ void inpaint_kernel(float* __restrict__ x, const float* __restrict__ 
 
 void pad_right_bottom(const float* x, float* y, int h, int w, int c, hipStream_t stream) {
   const std::int64_t total = static_cast<std::int64_t>(h + 1) * (w + 1) * c;
+  (void)hipGetLastError();  // clear a sticky error before the launch; check() below must read only this one
   pad_kernel<<<blocks(total), kThreads, 0, stream>>>(x, y, h, w, c, total);
   check("pad");
 }
 
 void gather_down(const float* y, float* out, int h, int w, int n, hipStream_t stream) {
   const dim3 grid(static_cast<unsigned>((w + kThreads - 1) / kThreads), static_cast<unsigned>(h));
+  (void)hipGetLastError();
   gather_kernel<<<grid, kThreads, 0, stream>>>(y, out, h, w, n);
   check("gather_down");
 }
@@ -87,6 +89,7 @@ void gather_down(const float* y, float* out, int h, int w, int n, hipStream_t st
 void latent_out(const float* moments, const float* bn_mean, const float* bn_var, float eps, float* latents, int mh, int mw,
                 hipStream_t stream) {
   const std::int64_t total = static_cast<std::int64_t>(128) * (mh / 2) * (mw / 2);
+  (void)hipGetLastError();
   latent_out_kernel<<<blocks(total), kThreads, 0, stream>>>(moments, bn_mean, bn_var, eps, latents, mh, mw, total);
   check("latent_out");
 }
@@ -94,6 +97,7 @@ void latent_out(const float* moments, const float* bn_mean, const float* bn_var,
 void inpaint_blend(float* x, const float* z0, const float* noise, const float* mask, float sigma, std::size_t n,
                    std::size_t plane, hipStream_t stream) {
   if (n == 0 || plane == 0) return;
+  (void)hipGetLastError();
   inpaint_kernel<<<blocks(n), kThreads, 0, stream>>>(x, z0, noise, mask, sigma, static_cast<std::int64_t>(n),
                                                     static_cast<std::int64_t>(plane));
   check("inpaint_blend");

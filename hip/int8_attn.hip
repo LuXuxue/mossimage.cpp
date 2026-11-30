@@ -295,6 +295,10 @@ __global__ __launch_bounds__(kThreads) void int8_attn_kernel(const AttnArgs a) {
   const int head = static_cast<int>(blockIdx.y);
   const int q0 = seq_base(a.cu[seq], seq);
   const int seqlen = a.cu[seq + 1] - a.cu[seq];
+  // The grid is sized from max_seqlen, so a batch with one empty sequence still launches blocks for it. Clamping the
+  // query index to seqlen - 1 would then read row -1 (before the buffer for seq 0). seqlen is uniform across the block,
+  // so this return is collective and can precede the shared-memory work below.
+  if (seqlen <= 0) return;
   const int q_local = static_cast<int>(blockIdx.x) * kCtaQ + wave * kWarpQ + r;
   const int q_idx = q_local < seqlen ? q_local : seqlen - 1;
 

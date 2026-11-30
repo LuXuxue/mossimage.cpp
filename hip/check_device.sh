@@ -5,9 +5,11 @@
 # Prints each kernel's v_wmma_f32_16x16x16_bf16 count and resources, and the code object's undefined symbols. Fails if
 # there are undefined symbols, if a kernel's name is not one of the kernels below or its WMMA count is not the one listed
 # for <arch> (a walk that lost its WMMAs on one path, packed or row-major, lowers the count), if a kernel uses scratch or
-# spills to it (its fragments did not stay in registers), if a kernel's wave size or maximum flat workgroup size is not 32
-# (the kernels depend on one workgroup being one wave, mma_leaf.h), if a kernel uses a dynamic stack, if a kernel in the
-# metadata went unchecked, or if the code object cannot be read.
+# spills to it (its fragments did not stay in registers), if a kernel's wave size is not 32, if a one-wave fragment
+# kernel's maximum flat workgroup size is not 32 (the kernels depend on one workgroup being one wave, mma_leaf.h), if a
+# kernel uses a dynamic stack, if a kernel in the metadata went unchecked, or if the code object cannot be read.
+# dit_kernels.hip's CFG/Euler and FBCache helpers are elementwise/reduction kernels launched with 256 or 1 threads; they
+# use no fragments, so only their (zero) WMMA count and resource use are checked, not the workgroup size.
 # HIP_BLOCK_WMMA_COUNTS=report: for another ROCm, whose clang may emit other counts. A kernel whose count differs prints
 # "COUNT MISMATCH: <kernel> n vs expected m" and, if it still holds some WMMA, does not fail the check. A GEMM, SiTU or
 # attention kernel with none, and every other condition above, still fails it.
@@ -24,7 +26,8 @@ code_object=$4
 # piece_gemm's 2 x 6 fragments times 6. A change of source or compiler that
 # moves them must update this table.
 case $arch in
-  gfx1100) attention=48 ;;
+  # gfx1103 is the integrated RDNA3 sibling; confirm its counts with HIP_BLOCK_WMMA_COUNTS=report on a new ROCm.
+  gfx1100 | gfx1103) attention=48 ;;
   gfx1200 | gfx1201) attention=34 ;;
   *)
     echo "check_device.sh: no expected WMMA counts for $arch"
@@ -95,9 +98,18 @@ esac
     expected = (kernel in want) ? want[kernel] : "none"
     # The VAE kernels are templated on activation storage and operand rounding, so their mangled names change with
     # each format. Require those kernels to be present and clean, but do not assert one fixed WMMA count per name.
+    flexible = 0
     if (expected == "none" && kernel ~ /^void hip_vae::\(anonymous namespace\)::(conv_kernel|piece_gemm_kernel|conv_narrow_kernel|split_pack_kernel|softmax_pack_kernel|gn_accumulate_kernel|gn_apply_kernel|latent_unpack_kernel)<.*\(/)
       expected = -1
-    shown = expected == -1 ? "format-dependent" : expected
+    # dit_kernels.hip's CFG/Euler and FBCache helpers are ordinary elementwise/reduction kernels: they run with 256
+    # threads (the final reduction with 1), not one wave per workgroup. Match by prefix so the exact signature
+    # (std::int64_t demangles differently across platforms) cannot hide one of them from the check: they must still
+    # be present, use no WMMA and spill nothing.
+    if (expected == "none" && kernel ~ /^hip_block::\(anonymous namespace\)::(latents_to_tokens_kernel|cfg_euler_kernel|cache_vec_kernel|cache_diff_partial|cache_diff_finish)\(/) {
+      expected = 0
+      flexible = 1
+    }
+    shown = expected == -1 ? "format-dependent" : (flexible ? "0 (non-wave)" : expected)
     printf "%-5d wmma (expected %s) | wave %s | max workgroup %s | %3d VGPRs, %d spilled | LDS %6d B | scratch %d B | %s\n", wmma[kernel], shown, $2, max_wg, vgpr, spill, lds, scratch, kernel
     if (expected == "none") bad = 1
     else if (expected >= 0 && wmma[kernel] + 0 != expected) {
@@ -107,7 +119,7 @@ esac
     if (scratch == "" || spill == "" || scratch != 0 || spill != 0) bad = 1
     if (dynamic != "false") bad = 1
     scratch = spill = dynamic = ""  # a field missing from the next kernel must not inherit this value
-    if ($2 != 32 || max_wg != 32) bad = 1
+    if ($2 != 32 || (max_wg != 32 && !flexible)) bad = 1
   }
   END {
     for (i = 1; i <= mismatches; ++i) print mismatch[i]

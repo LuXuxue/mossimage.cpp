@@ -92,6 +92,7 @@ void dequant_i8(const std::int8_t* q, const float* scale, std::uint16_t* out, in
   const int groups = static_cast<int>(groups64);
   const DequantArgs a{q, scale, out, k, groups};
   const std::int64_t blocks64 = (groups64 + kGroupsPerBlock - 1) / kGroupsPerBlock;
+  (void)hipGetLastError();  // clear a sticky error before the launch; hipGetLastError below must read only this one
   dequant_i8_kernel<<<dim3(static_cast<unsigned>(blocks64 < 4096 ? blocks64 : 4096)),
                       dim3(kWave * kGroupsPerBlock), 0, stream>>>(a);
   const hipError_t e = hipGetLastError();

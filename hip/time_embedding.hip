@@ -37,6 +37,7 @@ __global__ void time_modulate_kernel(const std::uint16_t* __restrict__ w, const 
 void time_modulate_f32(const std::uint16_t* weight, const float* x, const float* bias, std::uint16_t* out, int n, int k,
                        hipStream_t stream) {
   if (n <= 0 || k <= 0) return;
+  (void)hipGetLastError();  // clear a sticky error before the launch; the check below must read only this one
   time_modulate_kernel<<<n, kThreads, 0, stream>>>(weight, x, bias, out, k);
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess) throw std::runtime_error(std::string("time embedding: ") + hipGetErrorString(e));
